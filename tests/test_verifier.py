@@ -171,12 +171,14 @@ def test_missing_api_key_gives_a_helpful_error(monkeypatch):
         _ = VerifierAgent().client
 
 
-def test_runner_forces_the_report_function_first():
+def test_runner_uses_auto_tool_choice():
+    """Regression: the Meta Model API rejects named/"required" tool_choice
+    with HTTP 400 — only "auto" is supported (first live run, 2026-12-16)."""
     bundle = CASES_BY_ID["roadster_real_event"].bundle
     agent = _fake_agent(_good_report(bundle).model_dump(mode="json"))
     agent.run(bundle)
     first_call = agent.client.responses.calls[0]
-    assert first_call["tool_choice"] == {"type": "function", "name": "submit_report"}
+    assert first_call["tool_choice"] == "auto"
     assert first_call["tools"][0]["name"] == "submit_report"
     assert first_call["model"] == "muse-spark-1.3"
 

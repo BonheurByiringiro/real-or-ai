@@ -376,23 +376,25 @@ class VerifierAgent:
             "Verify this submission. The evidence bundle below is the "
             "complete set of facts you may use.\n\n"
             f"{bundle.model_dump_json(indent=2)}"
+            "\n\nYou must respond by calling the submit_report function "
+            "exactly once, with your report as its arguments. Do not "
+            "reply with plain text."
         )
+        # The Meta Model API only supports tool_choice "auto" — named
+        # function choices and "required" are rejected with HTTP 400
+        # (first live run, 2026-12-16). With one tool offered and the
+        # instruction above, the model calls it; if it ever replies in
+        # plain text instead, retry once with a firmer reminder. The
+        # mechanism may vary; validate_report below never does.
+        response = self._call(user_text, tool_choice="auto")
         try:
-            # Preferred: require the submit_report function call.
-            response = self._call(user_text, tool_choice={"type": "function", "name": "submit_report"})
-        except Exception as exc:
-            # If the API rejects a forced function choice, fall back to
-            # "required" with an explicit instruction — then validate
-            # the result in code either way (validate_report below).
-            # The mechanism may vary; the validation never does.
-            if "tool_choice" not in str(exc):
-                raise
+            report_data = self._extract_report_input(response)
+        except ReportValidationError:
             response = self._call(
-                user_text + "\n\nYou must respond by calling the submit_report function.",
-                tool_choice="required",
+                user_text + "\n\nReminder: call the submit_report function now.",
+                tool_choice="auto",
             )
-
-        report_data = self._extract_report_input(response)
+            report_data = self._extract_report_input(response)
         report = Report.model_validate(report_data)
 
         errors = validate_report(bundle, report)
