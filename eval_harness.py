@@ -164,11 +164,20 @@ def write_results(rows: list[dict], model: str, path: Path | None = None) -> Pat
 
 
 def run_live() -> int:
+    import os
+    if not os.environ.get("MODEL_API_KEY"):
+        # Fail fast: without a key every case errors identically and the
+        # harness would write an all-errors RESULTS.md (2026-12-16).
+        print("MODEL_API_KEY is not set in this terminal. Set it first, e.g. "
+              "PowerShell:  $env:MODEL_API_KEY = \"LLM_your_key_here\"")
+        return 2
     agent = VerifierAgent()
     print(f"Live eval — model: {agent.model}, {len(CASES)} cases\n")
     failures: Counter = Counter()
     media_right = claim_right = claim_total = 0
     rows: list[dict] = []
+    identical_errors = 0
+    last_error = None
 
     for case in CASES:
         expected_claim = next(iter(case.expected_claim_verdicts.values())).value
@@ -183,7 +192,18 @@ def run_live() -> int:
             row["failure"] = kind
             rows.append(row)
             print(f"  {case.id}: {kind} — {exc}")
+            # Fail fast on a systemic problem (auth, billing, schema):
+            # three identical errors in a row will not fix themselves,
+            # and an all-errors RESULTS.md must never be written.
+            identical_errors = identical_errors + 1 if str(exc) == last_error else 1
+            last_error = str(exc)
+            if kind == "agent_error" and identical_errors >= 3:
+                print("\nAborting: 3 identical agent errors in a row — fix the "
+                      "cause above, then rerun. No RESULTS.md written.")
+                return 2
             continue
+        identical_errors = 0
+        last_error = None
 
         row["got_media"] = report.media_verdict.value
         if report.media_verdict == case.expected_media_verdict:

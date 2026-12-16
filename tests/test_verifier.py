@@ -200,3 +200,21 @@ def test_report_tool_schema_is_strict_ready():
                 check(item)
 
     check(REPORT_TOOL["parameters"])
+
+
+def test_live_harness_aborts_on_repeated_identical_errors(monkeypatch, tmp_path):
+    """Regression: auth/billing failures once burned all 29 cases and wrote
+    an all-errors RESULTS.md (2026-12-16). The harness must abort early."""
+    import eval_harness
+
+    class _BoomAgent:
+        model = "muse-spark-1.3"
+
+        def run(self, bundle):
+            raise RuntimeError("Error code: 402 - Billing verification failed")
+
+    monkeypatch.setenv("MODEL_API_KEY", "test-key")
+    monkeypatch.setattr(eval_harness, "VerifierAgent", _BoomAgent)
+    monkeypatch.chdir(tmp_path)
+    assert eval_harness.run_live() == 2
+    assert not (tmp_path / "RESULTS.md").exists()
