@@ -179,3 +179,22 @@ def test_runner_forces_the_report_function_first():
     assert first_call["tool_choice"] == {"type": "function", "name": "submit_report"}
     assert first_call["tools"][0]["name"] == "submit_report"
     assert first_call["model"] == "muse-spark-1.3"
+
+
+def test_report_tool_schema_is_strict_ready():
+    """Regression: first live run (2026-12-16) got HTTP 400 because strict
+    function calling requires additionalProperties: false on every object."""
+    from verifier_agent import REPORT_TOOL
+
+    def check(schema):
+        if isinstance(schema, dict):
+            if schema.get("type") == "object" and "properties" in schema:
+                assert schema.get("additionalProperties") is False
+                assert set(schema.get("required", [])) == set(schema["properties"])
+            for value in schema.values():
+                check(value)
+        elif isinstance(schema, list):
+            for item in schema:
+                check(item)
+
+    check(REPORT_TOOL["parameters"])

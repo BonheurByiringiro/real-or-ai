@@ -308,6 +308,28 @@ def validate_report(bundle: EvidenceBundle, report: Report) -> list[str]:
 
 META_BASE_URL = "https://api.meta.ai/v1"
 
+
+def _strict_schema(schema: Any) -> Any:
+    """Make a Pydantic JSON schema acceptable to strict function calling.
+
+    The Meta Model API rejects strict tools unless every object sets
+    additionalProperties: false (first live run, 2026-12-16: HTTP 400
+    "'additionalProperties' is required to be supplied and to be
+    false"). Strict mode also expects every property to be required,
+    so defaulted fields are promoted to required — the model supplies
+    empty lists / false where nothing applies, which Pydantic accepts.
+    """
+    if isinstance(schema, dict):
+        schema = {key: _strict_schema(value) for key, value in schema.items()}
+        if schema.get("type") == "object" and "properties" in schema:
+            schema["additionalProperties"] = False
+            schema["required"] = list(schema["properties"].keys())
+        return schema
+    if isinstance(schema, list):
+        return [_strict_schema(item) for item in schema]
+    return schema
+
+
 REPORT_TOOL: dict[str, Any] = {
     "type": "function",
     "name": "submit_report",
@@ -315,7 +337,7 @@ REPORT_TOOL: dict[str, Any] = {
         "Submit the final verification report for the evidence bundle. "
         "You must call this function exactly once; its arguments are the report."
     ),
-    "parameters": Report.model_json_schema(),
+    "parameters": _strict_schema(Report.model_json_schema()),
     "strict": True,
 }
 
