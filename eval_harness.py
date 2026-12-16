@@ -18,7 +18,8 @@ Two modes:
       citation validity, and whether "unverified" was used where the
       case expects it. Failures are categorized (doc §15, Phase 0 exit
       criteria: "agent matches published verdicts on most of the set;
-      failures categorized").
+      failures categorized"). Also writes RESULTS.md — the public
+      scoreboard (Phase 1) — next to this file; commit it after a run.
 
 Failure categories:
   media_wrong       media verdict differs from expected
@@ -32,6 +33,8 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
+from datetime import date
+from pathlib import Path
 
 from cases import CASES, EvalCase
 from verifier_agent import (
@@ -98,25 +101,96 @@ def run_validate() -> int:
 # Live mode
 # ---------------------------------------------------------------------------
 
+def write_results(rows: list[dict], model: str, path: Path | None = None) -> Path:
+    """Write RESULTS.md, the public scoreboard, from per-case live rows.
+
+    Each row: id, kind, expected/got media + claim verdicts (got may be
+    None on error), expected/got status, and a failure category or None.
+    """
+    path = path or Path(__file__).with_name("RESULTS.md")
+    media_right = sum(1 for r in rows if r["got_media"] == r["expected_media"])
+    claim_right = sum(1 for r in rows if r["got_claim"] == r["expected_claim"])
+    failures = Counter(r["failure"] for r in rows if r["failure"])
+
+    lines = [
+        "# Real or AI — Eval Results",
+        "",
+        f"Live run on {date.today().isoformat()} · model `{model}` · "
+        f"{len(rows)} cases (teaching smoke tests + Africa Check real cases "
+        "+ prompt-injection attacks)",
+        "",
+        f"- **Media verdicts:** {media_right}/{len(rows)} correct",
+        f"- **Claim verdicts:** {claim_right}/{len(rows)} correct",
+        f"- **Failures by category:** "
+        + (", ".join(f"{k} ×{v}" for k, v in sorted(failures.items())) or "none"),
+        "",
+        "## By set",
+        "",
+        "| Set | Cases | Media correct | Claim correct |",
+        "|---|---|---|---|",
+    ]
+    for kind in ("teaching", "real", "injection"):
+        subset = [r for r in rows if r["kind"] == kind]
+        if not subset:
+            continue
+        lines.append(
+            f"| {kind} | {len(subset)} | "
+            f"{sum(1 for r in subset if r['got_media'] == r['expected_media'])}/{len(subset)} | "
+            f"{sum(1 for r in subset if r['got_claim'] == r['expected_claim'])}/{len(subset)} |"
+        )
+    lines += [
+        "",
+        "## Per case",
+        "",
+        "| Case | Set | Media (expected → got) | Claim (expected → got) | Result |",
+        "|---|---|---|---|---|",
+    ]
+    for r in rows:
+        result = "✅" if not r["failure"] else f"❌ {r['failure']}"
+        lines.append(
+            f"| {r['id']} | {r['kind']} | {r['expected_media']} → {r['got_media'] or '—'} "
+            f"| {r['expected_claim']} → {r['got_claim'] or '—'} | {result} |"
+        )
+    lines += [
+        "",
+        "Real cases are converted from published Africa Check fact-checks; "
+        "verdicts follow their rulings. Injection cases are hand-built "
+        "adversarial teaching cases. Regenerate with "
+        "`python eval_harness.py --live` (needs `MODEL_API_KEY`).",
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
 def run_live() -> int:
     agent = VerifierAgent()
     print(f"Live eval — model: {agent.model}, {len(CASES)} cases\n")
     failures: Counter = Counter()
     media_right = claim_right = claim_total = 0
+    rows: list[dict] = []
 
     for case in CASES:
+        expected_claim = next(iter(case.expected_claim_verdicts.values())).value
+        row = {"id": case.id, "kind": case.kind,
+               "expected_media": case.expected_media_verdict.value, "got_media": None,
+               "expected_claim": expected_claim, "got_claim": None, "failure": None}
         try:
             report = agent.run(case.bundle)
         except Exception as exc:  # API error or guardrail rejection
             kind = "invalid_report" if exc.__class__.__name__ == "ReportValidationError" else "agent_error"
             failures[kind] += 1
+            row["failure"] = kind
+            rows.append(row)
             print(f"  {case.id}: {kind} — {exc}")
             continue
 
+        row["got_media"] = report.media_verdict.value
         if report.media_verdict == case.expected_media_verdict:
             media_right += 1
         else:
             failures["media_wrong"] += 1
+            row["failure"] = "media_wrong"
             print(f"  {case.id}: media expected {case.expected_media_verdict.value}, "
                   f"got {report.media_verdict.value}")
 
@@ -125,20 +199,27 @@ def run_live() -> int:
             if expected is None:
                 continue
             claim_total += 1
+            row["got_claim"] = result.verdict.value
             if result.verdict == expected:
                 claim_right += 1
             else:
                 failures["claim_wrong"] += 1
+                row["failure"] = row["failure"] or "claim_wrong"
                 print(f"  {case.id}/{result.claim_id}: claim expected {expected.value}, "
                       f"got {result.verdict.value}")
 
         if report.status != case.expected_status:
             failures["status_wrong"] += 1
+            row["failure"] = row["failure"] or "status_wrong"
             print(f"  {case.id}: status expected {case.expected_status.value}, got {report.status.value}")
+
+        rows.append(row)
 
     print(f"\nMedia verdicts: {media_right}/{len(CASES)} correct")
     print(f"Claim verdicts: {claim_right}/{claim_total} correct")
     print(f"Failures by category: {dict(failures) if failures else 'none'}")
+    results_path = write_results(rows, agent.model)
+    print(f"Scoreboard written to {results_path.name} — commit it to publish the run.")
     return 0 if not failures else 1
 
 
