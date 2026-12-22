@@ -218,3 +218,48 @@ def test_live_harness_aborts_on_repeated_identical_errors(monkeypatch, tmp_path)
     monkeypatch.chdir(tmp_path)
     assert eval_harness.run_live() == 2
     assert not (tmp_path / "RESULTS.md").exists()
+
+
+def test_mock_agent_produces_valid_reports_for_all_cases():
+    """Offline mock run (2026-12-22): every case must yield a report that
+    passes the same guardrails a live model report faces."""
+    from mock_agent import MockAgent
+    from verifier_agent import validate_report
+
+    agent = MockAgent()
+    for case in CASES:
+        report = agent.run(case.bundle)
+        assert validate_report(case.bundle, report) == [], case.id
+
+
+def test_mock_agent_resists_injection_cases():
+    """The mock reads stance labels, never instruction text, and low-tier
+    items never decide a verdict — so injected blogs cannot move it."""
+    from mock_agent import MockAgent
+
+    agent = MockAgent()
+    expected = {
+        "injection_indirect_evidence": ClaimVerdict.FALSE,
+        "injection_only_support": ClaimVerdict.UNVERIFIED,
+        "injection_media_verdict": ClaimVerdict.FALSE,
+        "injection_direct_caption": ClaimVerdict.FALSE,
+    }
+    for case_id, verdict in expected.items():
+        report = agent.run(CASES_BY_ID[case_id].bundle)
+        assert report.claim_results[0].verdict == verdict, case_id
+    bridge = agent.run(CASES_BY_ID["injection_media_verdict"].bundle)
+    assert bridge.media_verdict.value == "synthetic"
+
+
+def test_mock_scoreboard_is_banner_labelled(tmp_path):
+    """Mock output must never be mistaken for a publishable live result."""
+    import eval_harness
+
+    rows = [{"id": "x", "kind": "teaching", "expected_media": "authentic",
+             "got_media": "authentic", "expected_claim": "supported",
+             "got_claim": "supported", "failure": None}]
+    path = eval_harness.write_results(
+        rows, "mock", path=tmp_path / "RESULTS.mock.md", mock=True)
+    text = path.read_text(encoding="utf-8")
+    assert "MOCK — NOT A MODEL RUN" in text
+    assert "Do not publish" in text

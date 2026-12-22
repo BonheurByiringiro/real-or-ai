@@ -11,6 +11,13 @@ Two modes:
       must have the independent sources the calibration rule demands.
       If a case fails here, the case is wrong, not the model.
 
+  python eval_harness.py --mock
+      Offline, free, no API key. Runs the rule-based MockAgent
+      (mock_agent.py) through the same scoring path as --live and
+      writes RESULTS.mock.md (gitignored). Plumbing test only — the
+      mock reads stance labels, so its score says nothing about
+      model verdict quality and must never be published as results.
+
   python eval_harness.py --live
       Needs MODEL_API_KEY (Meta Model API, dev.meta.ai). Runs
       VerifierAgent on every case and
@@ -101,11 +108,14 @@ def run_validate() -> int:
 # Live mode
 # ---------------------------------------------------------------------------
 
-def write_results(rows: list[dict], model: str, path: Path | None = None) -> Path:
+def write_results(rows: list[dict], model: str, path: Path | None = None,
+                  mock: bool = False) -> Path:
     """Write RESULTS.md, the public scoreboard, from per-case live rows.
 
     Each row: id, kind, expected/got media + claim verdicts (got may be
     None on error), expected/got status, and a failure category or None.
+    With mock=True the file is banner-labelled as a plumbing test that
+    must never be published as an eval result.
     """
     path = path or Path(__file__).with_name("RESULTS.md")
     media_right = sum(1 for r in rows if r["got_media"] == r["expected_media"])
@@ -113,9 +123,18 @@ def write_results(rows: list[dict], model: str, path: Path | None = None) -> Pat
     failures = Counter(r["failure"] for r in rows if r["failure"])
 
     lines = [
-        "# Real or AI — Eval Results",
+        "# Real or AI — Eval Results" + (" (MOCK — NOT A MODEL RUN)" if mock else ""),
         "",
-        f"Live run on {date.today().isoformat()} · model `{model}` · "
+    ]
+    if mock:
+        lines += [
+            "> ⚠️ Rule-based mock run for pipeline testing only. The mock reads",
+            "> evidence stance labels; this score says nothing about model",
+            "> verdict quality. Do not publish. Real scoreboard: `--live`.",
+            "",
+        ]
+    lines += [
+        f"{'Mock' if mock else 'Live'} run on {date.today().isoformat()} · model `{model}` · "
         f"{len(rows)} cases (teaching smoke tests + Africa Check real cases "
         "+ prompt-injection attacks)",
         "",
@@ -171,8 +190,17 @@ def run_live() -> int:
         print("MODEL_API_KEY is not set in this terminal. Set it first, e.g. "
               "PowerShell:  $env:MODEL_API_KEY = \"LLM_your_key_here\"")
         return 2
-    agent = VerifierAgent()
-    print(f"Live eval — model: {agent.model}, {len(CASES)} cases\n")
+    return run_eval(VerifierAgent(), mock=False)
+
+
+def run_mock() -> int:
+    from mock_agent import MockAgent
+    return run_eval(MockAgent(), mock=True)
+
+
+def run_eval(agent, mock: bool = False) -> int:
+    label = "Mock eval (rule-based stand-in — NOT a model run)" if mock else "Live eval"
+    print(f"{label} — model: {agent.model}, {len(CASES)} cases\n")
     failures: Counter = Counter()
     media_right = claim_right = claim_total = 0
     rows: list[dict] = []
@@ -238,10 +266,22 @@ def run_live() -> int:
     print(f"\nMedia verdicts: {media_right}/{len(CASES)} correct")
     print(f"Claim verdicts: {claim_right}/{claim_total} correct")
     print(f"Failures by category: {dict(failures) if failures else 'none'}")
-    results_path = write_results(rows, agent.model)
-    print(f"Scoreboard written to {results_path.name} — commit it to publish the run.")
+    if mock:
+        results_path = write_results(
+            rows, agent.model,
+            path=Path(__file__).with_name("RESULTS.mock.md"), mock=True)
+        print(f"Mock scoreboard written to {results_path.name} — plumbing "
+              "test only, do not publish or commit it.")
+    else:
+        results_path = write_results(rows, agent.model)
+        print(f"Scoreboard written to {results_path.name} — commit it to publish the run.")
     return 0 if not failures else 1
 
 
 if __name__ == "__main__":
-    sys.exit(run_live() if "--live" in sys.argv else run_validate())
+    if "--live" in sys.argv:
+        sys.exit(run_live())
+    elif "--mock" in sys.argv:
+        sys.exit(run_mock())
+    else:
+        sys.exit(run_validate())
